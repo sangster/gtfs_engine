@@ -46,7 +46,6 @@ module GtfsEngine
 
     # Import a source. See {Configuration#update}.
     #
-    # @param name [Symbol] the name of the source
     # @return [void]
     delegate :update, to: :config
 
