@@ -1,63 +1,48 @@
 # frozen_string_literal: true
 
 module GtfsEngine
-  class Calendar < ActiveRecord::Base
-    belongs_to :data_set, optional: false
+  # A service's weekly schedule, from +calendar.txt+.
+  class Calendar < ApplicationRecord
+    include FeedRecord
 
-    has_many :calendar_dates, foreign_key: :service_id, primary_key: :service_id
-    has_many :trips, foreign_key: :service_id, primary_key: :service_id
+    # The names of the day-of-week columns, indexed by +Date#wday+.
+    DAYS = %w[sunday monday tuesday wednesday thursday friday saturday].freeze
 
-    has_many :routes, through: :trips
-    has_many :shapes, through: :trips
+    has_many_in_feed :calendar_dates, foreign_key: :service_id, inverse_of: :calendar
+    has_many_in_feed :trips, foreign_key: :service_id, inverse_of: :calendar
 
-    alias_attribute :dates, :calendar_dates
+    # The +exception_type+ values of a {CalendarDate}.
+    EXCEPTION_TYPES = { added: 1, removed: 2 }.freeze
 
-    class << self
-      # @return <ActiveRecord_Relation> the set of Calendars that include the
-      #   given date.
-      # This method will add/remove entries listed in CalendarDate and will also
-      # filter out entries which don't match the correct day-of-week.
-      #
-      # TODO: Currently, this method does 3 SQL queries. Try to lower this.
-      def from_date_string(date)
-        dates = GtfsEngine::CalendarDate.where(date: date)
+    # The calendars of the services which run on a date: those whose date range
+    # and day of the week include it, unless a {CalendarDate} removes the
+    # service that day, and those a {CalendarDate} adds that day.
+    #
+    # A service which is defined only in +calendar_dates.txt+ has no calendar,
+    # so it isn't included.
+    #
+    # @param date [Date]
+    # @return [ActiveRecord::Relation<Calendar>]
+    def self.active_on(date)
+      scheduled = arel_table[:start_date].lteq(date)
+                                         .and(arel_table[:end_date].gteq(date))
+                                         .and(arel_table[DAYS.fetch(date.wday)].eq(true))
 
-        add = dates.where(exception_type: 1).pluck(:service_id)
-        query =
-          if add.any?
-            where('((start_date <= :date AND end_date >= :date)
-                   OR service_id IN (:ids)', date: date, ids: add)
-          else
-            where('(start_date <= :date AND end_date >= :date)', date: date)
-          end
-
-        query = where_day_of_week(query, date)
-
-        rem = dates.where(exception_type: 2).pluck(:service_id)
-        if rem.any?
-          query.where('(service_id NOT IN (?))', rem)
-        else
-          query
-        end
-      end
-
-      private
-
-      # Modifies the given query to only matches the day of the week represented
-      # by the given date (format: YYYY-MM-DD)
-      def where_day_of_week(query, date_str)
-        case Date.new(*date_str.split('-').map(&:to_i)).cwday
-        when 1 then query.where(monday:    true)
-        when 2 then query.where(tuesday:   true)
-        when 3 then query.where(wednesday: true)
-        when 4 then query.where(thursday:  true)
-        when 5 then query.where(friday:    true)
-        when 6 then query.where(saturday:  true)
-        else        query.where(sunday:    true)
-        end
-      end
+      where(scheduled.and(exception_on(date, :removed).not).or(exception_on(date, :added)))
     end
-  end
 
-  DateFormatError = Class.new StandardError
+    # @param date [Date]
+    # @param type [Symbol] +:added+ or +:removed+
+    # @return [Arel::Nodes::Exists] a condition that a calendar's service has
+    #   an exception of the given type on the date
+    def self.exception_on(date, type)
+      dates = CalendarDate.arel_table
+      CalendarDate.unscoped
+                  .where(date:, exception_type: EXCEPTION_TYPES.fetch(type))
+                  .where(dates[:data_set_id].eq(arel_table[:data_set_id]))
+                  .where(dates[:service_id].eq(arel_table[:service_id]))
+                  .arel.exists
+    end
+    private_class_method :exception_on
+  end
 end

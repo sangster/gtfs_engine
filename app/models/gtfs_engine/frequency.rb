@@ -1,9 +1,10 @@
 # frozen_string_literal: true
 
 module GtfsEngine
-  class Frequency < ActiveRecord::Base
-    belongs_to :data_set, optional: false
-    belongs_to :trip,     optional: false,
-                          foreign_key: :trip_id, primary_key: :trip_id
+  # A trip's headway, from +frequencies.txt+.
+  class Frequency < ApplicationRecord
+    include FeedRecord
+
+    belongs_to_feed :trip, foreign_key: :trip_id, inverse_of: :frequencies
   end
 end

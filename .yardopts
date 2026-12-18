@@ -1,0 +1,9 @@
+--markup markdown
+--readme README.org
+--no-private
+--protected
+--embed-mixins
+app/**/*.rb
+lib/**/*.rb
+-
+CHANGELOG.org

@@ -1,0 +1,369 @@
+#+TITLE: GTFS Engine
+#+OPTIONS: toc:nil
+
+[[https://rubygems.org/gems/gtfs_engine][https://img.shields.io/gem/v/gtfs_engine.svg]]
+[[https://github.com/sangster/gtfs_engine/actions/workflows/ci.yml][https://github.com/sangster/gtfs_engine/actions/workflows/ci.yml/badge.svg]]
+
+GTFS Engine is a [[https://guides.rubyonrails.org/engines.html][Rails engine]] which imports [[https://gtfs.org/][GTFS]] (General Transit Feed
+Specification) feeds into your application's database, and serves them through
+a read-only [[https://jsonapi.org/][JSON:API]].
+
+Feeds are read with the companion gem, [[https://github.com/sangster/gtfs_reader][gtfs_reader]]. Each import of a feed is
+kept as a /data set/, so you can serve several feeds, or several versions of
+one, at once.
+
+* Contents
+- [[#installation][Installation]]
+- [[#configuration][Configuration]]
+- [[#importing-feeds][Importing feeds]]
+- [[#the-api][The API]]
+  - [[#data-sets][Data sets]]
+  - [[#records][Records]]
+  - [[#filtering][Filtering]]
+  - [[#pagination][Pagination]]
+  - [[#sparse-fieldsets][Sparse fieldsets]]
+  - [[#related-resources][Related resources]]
+  - [[#errors][Errors]]
+  - [[#caching][Caching]]
+- [[#the-models][The models]]
+- [[#upgrading-from-2x][Upgrading from 2.x]]
+- [[#development][Development]]
+- [[#releasing][Releasing]]
+- [[#license][License]]
+
+* Installation
+
+GTFS Engine requires Ruby 3.3 or newer, and Rails 7.2 or newer.
+
+Add it to your =Gemfile=:
+
+#+begin_src ruby
+  gem 'gtfs_engine', '~> 3.0'
+#+end_src
+
+Copy its migrations into your application, and run them:
+
+#+begin_src sh
+  bin/rails gtfs_engine:install:migrations
+  bin/rails db:migrate
+#+end_src
+
+Mount the API in =config/routes.rb=:
+
+#+begin_src ruby
+  mount GtfsEngine::Engine, at: '/gtfs'
+#+end_src
+
+On Rails 7.2 and 8.0, keep the =json= gem below version 3 (=gem 'json', '< 3'=):
+those versions of Rails pass an option to it which version 3 removed.
+
+* Configuration
+
+Define the feeds to import in an initializer:
+
+#+begin_src ruby
+  # config/initializers/gtfs_engine.rb
+  GtfsEngine.configure do |config|
+    config.source(:halifax) do |source|
+      source.title = 'Halifax Transit'
+      source.url = 'https://example.com/halifax/google_transit.zip'
+    end
+
+    config.source(:local_feed) do |source|
+      source.path = Rails.root.join('feeds/local.zip')
+    end
+  end
+#+end_src
+
+Each source is a [[https://github.com/sangster/gtfs_reader#sources][GtfsReader source]]. The engine gives it a handler for each file
+it has a table for, and uses its =before= callback to skip versions of the feed
+which have already been imported. Within the block, you can define handlers for
+other files, like =source.on(:pathways) { |row| ... }=, or replace the engine's.
+
+| Setting         | Default | Description                                                        |
+|-----------------+---------+--------------------------------------------------------------------|
+| =batch_size=    | =1000=  | The most rows inserted at a time. Set it before defining sources.  |
+| =cache_max_age= | =3600=  | The number of seconds clients and proxies may cache API responses. |
+
+GtfsReader's own settings are in =config.reader=, like
+=config.reader.check_unique = :warn=.
+
+* Importing feeds
+
+Import a feed with a rake task, or from your own code, such as a scheduled job:
+
+#+begin_src sh
+  bin/rails gtfs_engine:update[halifax]   # One source
+  bin/rails gtfs_engine:update            # Every source
+#+end_src
+
+#+begin_src ruby
+  GtfsEngine.update(:halifax)
+  GtfsEngine.update_all
+#+end_src
+
+A version of a feed which has already been imported is skipped, so it's safe to
+run these often. A remote feed is identified by its =ETag= (or =Last-Modified=
+header); a local one by its filename and modification time.
+
+Each import runs in a database transaction, so a feed which fails to import
+leaves nothing behind. Rows are inserted in batches with =insert_all!=, so your
+models' validations and callbacks aren't run. Columns in the feed which the
+engine's tables lack are ignored.
+
+Other tasks manage the imported data sets:
+
+| Task                               | Description                                          |
+|------------------------------------+------------------------------------------------------|
+| =gtfs_engine:data_sets:list=       | List the data sets of each source                    |
+| =gtfs_engine:data_sets:count[ID]=  | Count the records of each type in a data set         |
+| =gtfs_engine:data_sets:delete[ID]= | Delete a data set, and every record imported with it |
+
+* The API
+
+Every response is a [[https://jsonapi.org/format/][JSON:API]] document, with the media type
+=application/vnd.api+json=. The examples below assume the engine is mounted at
+=/gtfs=.
+
+** Data sets
+
+| Request         | Response                                                                |
+|-----------------+-------------------------------------------------------------------------|
+| =GET /gtfs=     | Every data set, newest first. =filter[name]= lists one source's.        |
+| =GET /gtfs/:id= | A data set, by its ID, or the newest data set of a source, by its name. |
+
+A data set's relationships link to its records, and give how many there are:
+
+#+begin_src json
+  {
+    "data": {
+      "type": "data_sets",
+      "id": "12",
+      "attributes": { "name": "halifax", "title": "Halifax Transit", "url": "https://...", "etag": "...", "created_at": "..." },
+      "relationships": {
+        "stops": { "links": { "related": "https://example.com/gtfs/12/stops" }, "meta": { "count": 2314 } },
+        ...
+      }
+    }
+  }
+#+end_src
+
+Use a source's name (=/gtfs/halifax/stops=) to always get its newest data, or a
+data set's ID (=/gtfs/12/stops=) for a version which never changes. Links in
+responses always use the ID.
+
+** Records
+
+| Request                         | Response                        |
+|---------------------------------+---------------------------------|
+| =GET /gtfs/:data_set/:type=     | A page of the records of a type |
+| =GET /gtfs/:data_set/:type/:id= | A single record                 |
+
+Each file in a feed is a resource type. A record's attributes are its file's
+columns. Records with a GTFS identifier are identified by it; others by their
+database ID:
+
+| Type              | File                  | ID           | Relationships             |
+|-------------------+-----------------------+--------------+---------------------------|
+| =agencies=        | =agency.txt=          | database ID  |                           |
+| =stops=           | =stops.txt=           | =stop_id=    | =parent=                  |
+| =routes=          | =routes.txt=          | =route_id=   |                           |
+| =trips=           | =trips.txt=           | =trip_id=    | =route=, =calendar=       |
+| =stop_times=      | =stop_times.txt=      | database ID  | =trip=, =stop=            |
+| =calendars=       | =calendar.txt=        | =service_id= |                           |
+| =calendar_dates=  | =calendar_dates.txt=  | database ID  | =calendar=                |
+| =fare_attributes= | =fare_attributes.txt= | =fare_id=    |                           |
+| =fare_rules=      | =fare_rules.txt=      | database ID  | =fare_attribute=, =route= |
+| =shapes=          | =shapes.txt=          | database ID  |                           |
+| =frequencies=     | =frequencies.txt=     | database ID  | =trip=                    |
+| =transfers=       | =transfers.txt=       | database ID  | =from_stop=, =to_stop=    |
+| =feed_infos=      | =feed_info.txt=       | database ID  |                           |
+
+Relationships are given with the related resource's type and ID, and a link to
+it. A service defined only in =calendar_dates.txt= has no calendar, so a trip's
+=calendar= relationship may name a calendar which doesn't exist.
+
+#+begin_src json
+  {
+    "data": {
+      "type": "trips",
+      "id": "AB1",
+      "attributes": { "trip_id": "AB1", "route_id": "AB", "service_id": "FULLW", "trip_headsign": "to Bullfrog", ... },
+      "relationships": {
+        "route": { "data": { "type": "routes", "id": "AB" }, "links": { "related": "https://example.com/gtfs/12/routes/AB" } },
+        "calendar": { "data": { "type": "calendars", "id": "FULLW" }, "links": { "related": "..." } }
+      },
+      "links": { "self": "https://example.com/gtfs/12/trips/AB1" }
+    }
+  }
+#+end_src
+
+** Filtering
+
+Filter a collection by any of its attributes with =filter[name]=. A
+comma-separated value matches any of its values, an empty value matches records
+without one, and several filters must all match:
+
+#+begin_example
+  GET /gtfs/halifax/trips?filter[route_id]=1,2&filter[direction_id]=0
+  GET /gtfs/halifax/stops?filter[parent_station]=
+#+end_example
+
+Calendars can also be filtered by the date their service runs on, which accounts
+for the exceptions in =calendar_dates.txt=:
+
+#+begin_example
+  GET /gtfs/halifax/calendars?filter[date]=2026-12-25
+#+end_example
+
+** Pagination
+
+Collections are given in pages of 100 records, or =page[size]= records, up to
+1000. The =next= link gives the following page, and is absent from the last
+one:
+
+#+begin_src json
+  "links": {
+    "self": "https://example.com/gtfs/12/stop_times?page[size]=500",
+    "first": "https://example.com/gtfs/12/stop_times?page[size]=500",
+    "next": "https://example.com/gtfs/12/stop_times?page[after]=38211&page[size]=500"
+  }
+#+end_src
+
+Pages are found with a cursor (=page[after]=) rather than an offset, so they're
+just as fast at the end of a large table as at its start. Records are always in
+the order they were imported; sorting isn't supported.
+
+** Sparse fieldsets
+
+Ask for only some attributes and relationships with =fields[type]=:
+
+#+begin_example
+  GET /gtfs/halifax/stops?fields[stops]=stop_name,stop_lat,stop_lon
+#+end_example
+
+** Related resources
+
+Include related resources in the response's =included= array with =include=,
+naming the relationships:
+
+#+begin_example
+  GET /gtfs/halifax/stop_times?filter[trip_id]=AB1&include=stop
+  GET /gtfs/halifax/trips?include=route,calendar&fields[routes]=route_short_name
+#+end_example
+
+Only a resource's own relationships can be included, not their relationships in
+turn (like =include=route.agency=).
+
+** Errors
+
+Errors are given as JSON:API error objects. An invalid query parameter is a =400
+Bad Request=, naming the parameter:
+
+#+begin_src json
+  {
+    "errors": [{
+      "status": "400",
+      "title": "Invalid query parameter",
+      "detail": "stops can't be filtered by colour",
+      "source": { "parameter": "filter[colour]" }
+    }]
+  }
+#+end_src
+
+An unknown data set or record is a =404 Not Found=.
+
+** Caching
+
+Imported data never changes, so responses carry an =ETag= and =Last-Modified=
+header, and may be cached publicly for =cache_max_age= seconds. A request with
+=If-None-Match= or =If-Modified-Since= gets a =304 Not Modified= if its copy is
+current.
+
+* The models
+
+The engine's models are in the =GtfsEngine= namespace, like =GtfsEngine::Stop=,
+and every record belongs to its =GtfsEngine::DataSet=. Their associations match
+GTFS identifiers within the same data set:
+
+#+begin_src ruby
+  data_set = GtfsEngine::DataSet.locate!('halifax') # The newest data set of a source
+  trip = data_set.trips.find_by!(trip_id: 'AB1')
+  trip.route        # => #<GtfsEngine::Route route_id: "AB", ...>
+  trip.stop_times   # => [#<GtfsEngine::StopTime ...>, ...]
+
+  data_set.calendars.active_on(Date.today) # The services running today
+#+end_src
+
+* Upgrading from 2.x
+
+Version 3 is a rewrite. In particular:
+
+- The API is now a JSON:API, rather than JSend. Responses are JSON:API
+  documents, filters are given as =filter[name]=, and collections are
+  paginated.
+- The routes for =trips/block/:id=, =transfers/from/:stop_id= (and =to=,
+  =from/:from_id/to/:to_id=), =calendars/for_date/:YYYY_MM_DD=, and
+  =calendars/:id/dates= are gone. Use =filter[block_id]=, =filter[from_stop_id]=,
+  =filter[to_stop_id]=, =filter[date]=, and the =calendar_dates= collection
+  with =filter[service_id]= instead.
+- Sources are defined with =GtfsEngine.configure { |config| config.source(:name) { |source| ... } }=,
+  rather than =GtfsEngine.sources { |s| s.name { ... } }=. The block is given
+  the source, rather than evaluated with =instance_exec=.
+- New migrations fix several columns, and must be installed with
+  =bin/rails gtfs_engine:install:migrations=. They change
+  =stops.parent_station= and =routes.route_url= to strings, which discards
+  their existing (integer) values, and make =frequencies.start_time= and
+  =end_time= =H:MM:SS= strings, which discards theirs. Re-import your feeds
+  afterwards.
+- The =gtfs_engine:sets:*= tasks are now =gtfs_engine:data_sets:*=, and take a
+  data set's ID, rather than its name and etag.
+- =trips=, =shapes=, =transfers=, and =feed_infos= now have every route:
+  their collections and individual records.
+- The engine no longer depends on =activerecord-import=, =jbuilder=,
+  =jsend_wrapper-rails=, =responders=, or =colorize=, and no longer clears your
+  application's cache after an import.
+
+* Development
+
+The repository includes a [[https://nixos.org/][Nix]] flake, which provides Ruby 4, SQLite, and
+everything needed to build the gem's dependencies. With [[https://direnv.net/][direnv]], the shell
+loads automatically when you enter the directory:
+
+#+begin_src sh
+  direnv allow   # or: nix develop
+  bundle install
+#+end_src
+
+Without Nix, any Ruby 3.3+ with SQLite and Bundler will do. The specs run
+against a minimal Rails application in =spec/dummy=, with a SQLite database
+built from the engine's migrations.
+
+| Command                 | Description                                    |
+|-------------------------+------------------------------------------------|
+| =bundle exec rake=      | Run the specs and RuboCop                      |
+| =bundle exec rspec=     | Run the specs, writing coverage to =coverage/= |
+| =bundle exec rubocop=   | Lint                                           |
+| =bundle exec rake yard= | Build the API documentation in =doc/=          |
+
+The default =Gemfile= uses the newest Rails. To test another version, use its
+Gemfile in =gemfiles/=:
+
+#+begin_src sh
+  export BUNDLE_GEMFILE=gemfiles/rails_7_2.gemfile
+  bundle install
+  bundle exec rspec
+#+end_src
+
+* Releasing
+
+1. Update =GtfsEngine::VERSION= in [[file:lib/gtfs_engine/version.rb][version.rb]], and move the =Unreleased=
+   section of [[file:CHANGELOG.org][CHANGELOG.org]] under the new version.
+2. Run =bundle install= to update =Gemfile.lock=, and commit.
+3. Run =bundle exec rake release=, which builds the gem, tags the commit, pushes
+   the tag, and publishes the gem to [[https://rubygems.org/gems/gtfs_engine][rubygems.org]].
+
+* License
+
+GTFS Engine is released under the terms of the GNU General Public License,
+version 2 or (at your option) any later version. See [[file:LICENSE][LICENSE]].

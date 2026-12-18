@@ -1,14 +1,18 @@
 # frozen_string_literal: true
 
 module GtfsEngine
-  class Stop < ActiveRecord::Base
-    belongs_to :data_set, optional: false
+  # A stop, station, or other location, from +stops.txt+.
+  class Stop < ApplicationRecord
+    include FeedRecord
 
-    has_many :stop_time, foreign_key: :stop_id, primary_key: :stop_id
-
-    with_options(foreign_key: :origin_id, primary_key: :zone_id) do
-      has_many :origin_rules,      inverse_of: :stop, class_name: 'fare_rule'
-      has_many :destination_rules, inverse_of: :stop, class_name: 'fare_rule'
-    end
+    belongs_to_feed :parent_station_record, class_name: 'GtfsEngine::Stop', foreign_key: :parent_station,
+                                            primary_key: :stop_id, inverse_of: :child_stops
+    has_many_in_feed :child_stops, class_name: 'GtfsEngine::Stop', foreign_key: :parent_station,
+                                   primary_key: :stop_id, inverse_of: :parent_station_record
+    has_many_in_feed :stop_times, foreign_key: :stop_id, inverse_of: :stop
+    has_many_in_feed :transfers_from, class_name: 'GtfsEngine::Transfer', foreign_key: :from_stop_id,
+                                      primary_key: :stop_id, inverse_of: :from_stop
+    has_many_in_feed :transfers_to, class_name: 'GtfsEngine::Transfer', foreign_key: :to_stop_id,
+                                    primary_key: :stop_id, inverse_of: :to_stop
   end
 end

@@ -1,2 +1,0 @@
-json.extract!(@data_set, *%i(id name title url etag created_at))
-json.details(@data_set.details)

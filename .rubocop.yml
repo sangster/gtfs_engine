@@ -1,0 +1,46 @@
+plugins:
+  - rubocop-rails
+  - rubocop-rake
+  - rubocop-rspec
+  - rubocop-rspec_rails
+
+AllCops:
+  NewCops: enable
+  TargetRubyVersion: 3.3
+  TargetRailsVersion: 7.2
+  Exclude:
+    - ".bundle/**/*"
+    - ".gem/**/*"
+    - "pkg/**/*"
+    - "vendor/**/*"
+    - "spec/dummy/db/schema.rb"
+    - "gemfiles/vendor/**/*"
+    # The original migrations predate these cops, and must not change.
+    - "db/migrate/2014*.rb"
+
+Layout/LineLength:
+  Max: 120
+
+Metrics/BlockLength:
+  Exclude:
+    - "*.gemspec"
+    - "lib/tasks/**/*.rake"
+
+Metrics/MethodLength:
+  Max: 15
+
+Metrics/AbcSize:
+  Max: 20
+
+# Named parameters are documented with YARD's @param, so keep them named.
+Style/ArgumentsForwarding:
+  UseAnonymousForwarding: false
+
+RSpec/ExampleLength:
+  Max: 15
+
+RSpec/MultipleExpectations:
+  Max: 5
+
+RSpec/NestedGroups:
+  Max: 4

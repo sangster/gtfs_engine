@@ -1,11 +1,25 @@
-.bundle/
-log/*.log
-pkg/
-test/dummy/db/*.sqlite3
-test/dummy/db/*.sqlite3-journal
-test/dummy/log/*.log
-test/dummy/tmp/
-test/dummy/.sass-cache
-.idea/
+# Bundler and gems (the Nix shell installs them into the project)
+/.bundle/
+/.gem/
+/vendor/
+/pkg/
+*.gem
 
-_site/
+# Docs and coverage
+/.yardoc/
+/doc/
+/coverage/
+
+# Dummy app used by the specs
+/spec/dummy/db/*.sqlite3*
+/spec/dummy/log/
+/spec/dummy/tmp/
+/log/
+
+# Tools and editors
+/.direnv/
+/.rspec_status
+/.ruby-version
+/.idea/
+.#*
+*~

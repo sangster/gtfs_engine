@@ -1,0 +1,12 @@
+# frozen_string_literal: true
+
+# Tests the engine against Rails 7.2. Used by CI:
+#
+#   BUNDLE_GEMFILE=gemfiles/rails_7_2.gemfile bundle install
+@rails_given = true
+gem 'rails', '~> 7.2.0'
+
+# This Rails passes JSON's quirks_mode option, which json 3 removed.
+gem 'json', '< 3'
+
+eval_gemfile File.expand_path('../Gemfile', __dir__)

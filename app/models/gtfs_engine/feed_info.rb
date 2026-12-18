@@ -1,7 +1,8 @@
 # frozen_string_literal: true
 
 module GtfsEngine
-  class FeedInfo < ActiveRecord::Base
-    belongs_to :data_set, optional: false
+  # Information about the feed, from +feed_info.txt+.
+  class FeedInfo < ApplicationRecord
+    include FeedRecord
   end
 end

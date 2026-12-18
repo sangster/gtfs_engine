@@ -1,0 +1,72 @@
+#+TITLE: Changelog
+
+All notable changes to this project are documented in this file. The format is
+based on [[https://keepachangelog.com/en/1.1.0/][Keep a Changelog]], and this project adheres to [[https://semver.org/spec/v2.0.0.html][Semantic Versioning]].
+
+* [Unreleased]
+
+* [3.0.0]
+
+A rewrite, for Rails 7.2 and newer. See [[file:README.org::*Upgrading from 2.x][Upgrading from 2.x]].
+
+** Added
+- Support for Rails 7.2, 8.0, and 8.1, and Ruby 3.3 and newer, including Ruby 4.
+- A [[https://jsonapi.org/][JSON:API]] for every resource type, with filtering by any attribute,
+  cursor pagination, sparse fieldsets, related resources, and error objects.
+- =filter[date]= on calendars, which accounts for the exceptions in
+  =calendar_dates.txt=, and the =GtfsEngine::Calendar.active_on= scope behind it.
+- =GtfsEngine.configure=, with =batch_size= and =cache_max_age= settings.
+- =GtfsEngine.update= and =GtfsEngine.update_all=, to import feeds from code.
+- =GtfsEngine::DataSet.locate!=, to find a data set by its ID or source name.
+- Migrations which index each table by its GTFS identifiers within a data set.
+- An RSpec suite, YARD documentation, RuboCop, and GitHub Actions CI.
+
+** Changed
+- The license is now GPL 2.0 or later, like gtfs_reader's, and is included in
+  the gem as =LICENSE=.
+- *Breaking:* The API is a JSON:API, rather than JSend. Collections are
+  paginated, and filtered with =filter[name]= parameters.
+- *Breaking:* Sources are defined with =GtfsEngine.configure=, rather than
+  =GtfsEngine.sources=.
+- *Breaking:* The =gtfs_engine:sets:*= rake tasks are now
+  =gtfs_engine:data_sets:*=, and take a data set's ID.
+- *Breaking:* A migration changes =stops.parent_station= and =routes.route_url=
+  to strings, =frequencies.start_time= and =end_time= to =H:MM:SS= strings, and
+  =fare_attributes.price= to a decimal.
+- A migration allows nulls in the columns which GTFS doesn't always require:
+  =routes.route_short_name= and =route_long_name=, =stops.stop_name=, =stop_lat=
+  and =stop_lon=, =stop_times.stop_id=, =arrival_time= and =departure_time=, and
+  =transfers.from_stop_id= and =to_stop_id=.
+- Requires gtfs_reader 5.
+- Each import runs in a transaction, so a feed which fails to import leaves no
+  partial data set behind, and is retried by the next update.
+- Columns in a feed which the engine's tables lack are ignored, rather than
+  failing the import.
+- A local feed's data set records its filename, rather than its full path.
+- Responses carry HTTP caching headers, rather than being cached in
+  =Rails.cache=.
+
+** Fixed
+- Associations between records, like a trip's route, matched records in every
+  data set, rather than only their own.
+- Deleting a data set left its records behind.
+- =stop_times.txt= was imported twice.
+- The calendar date query was invalid SQL.
+- Import errors were only handled for PostgreSQL.
+
+** Removed
+- *Breaking:* The routes =trips/block/:id=, =transfers/from/:stop_id=,
+  =transfers/to/:stop_id=, =transfers/from/:from_id/to/:to_id=,
+  =calendars/for_date/:YYYY_MM_DD=, and =calendars/:id/dates=. Use filters
+  instead.
+- Support for Rails 5 and 6, and Ruby 2 and 3.0–3.2.
+- The dependencies on =activerecord-import=, =jbuilder=,
+  =jsend_wrapper-rails=, =responders=, and =colorize=.
+
+* [2.1.0]
+
+The last release for Rails 5 and 6.
+
+[Unreleased]: https://github.com/sangster/gtfs_engine/compare/v3.0.0...HEAD
+[3.0.0]: https://github.com/sangster/gtfs_engine/compare/v2.1.0...v3.0.0
+[2.1.0]: https://github.com/sangster/gtfs_engine/releases/tag/v2.1.0
